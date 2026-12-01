@@ -1,0 +1,11 @@
+# The sample crawler over a mesh (examples/ramp.obj), with fixed commands.
+#
+#   robot-sim.exe run examples\ramp.txt
+
+robot    = ../robots/simple_crawler/simple_crawler.urdf
+terrain  = mesh file=ramp.obj
+friction = 0.8
+seconds  = 30
+belt     = 0.5, 0.5
+joints   = 40, 0, 40, 0
+record   = ramp_run.json

@@ -246,3 +246,15 @@ fn the_sample_course_is_crossed() {
     let r = run(&crawler(), &case);
     assert!(r.done.is_some() && r.rolled.is_none(), "stopped at x {:.2} m, y {:.2} m of {:.1} m (stuck {:?}, rolled {:?}, max tilt {:.0} deg)", r.final_x, r.final_y, case.terrain.goal_x(), r.stuck, r.rolled, r.max_tilt_deg);
 }
+
+/// The sample robot crosses the example terrains from files (examples/ramp.txt), with the same
+/// commands as the course.
+#[test]
+fn the_example_files_are_crossed() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for text in ["mesh file=ramp.obj"] {
+        let case = TraverseCase::new(TerrainSpec::parse_in(text, &dir).unwrap(), 0.8, 40.0);
+        let r = run(&crawler(), &case);
+        assert!(r.done.is_some() && r.rolled.is_none(), "{text}: stopped at x {:.2} m of {:.1} m", r.final_x, case.terrain.goal_x());
+    }
+}
