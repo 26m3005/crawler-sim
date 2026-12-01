@@ -24,7 +24,7 @@ fn survey_random_steps() {
         for &friction in &frictions {
             for front in [20.0, 40.0, 60.0] {
                 for p in 0..phases {
-                    let mut c = TraverseCase::new(t, friction, front);
+                    let mut c = TraverseCase::new(t.clone(), friction, front);
                     c.phase = p as f64 / phases as f64;
                     cases.push(c);
                 }

@@ -13,7 +13,7 @@ use sim_core::crawler_generators;
 
 use sim_task::terrain::TerrainSpec;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TraverseCase {
     pub terrain: TerrainSpec,
     /// Friction of the terrain.
@@ -144,7 +144,7 @@ pub fn run_with(model: &Model, case: &TraverseCase, flippers: &dyn Fn(&State) ->
     }
     let elapsed = started.elapsed().as_secs_f64().max(1e-9);
     TraverseResult {
-        case: *case,
+        case: case.clone(),
         done,
         rolled,
         stuck,

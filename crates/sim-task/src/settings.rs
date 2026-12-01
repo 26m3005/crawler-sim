@@ -17,6 +17,11 @@ impl Settings {
         Settings::parse(path, &text)
     }
 
+    /// The folder paths in the settings are taken from: the settings file's own.
+    pub fn dir(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.source).parent().map_or_else(Default::default, |p| p.to_path_buf())
+    }
+
     pub fn parse(source: &str, text: &str) -> Result<Settings, String> {
         let mut lines: Vec<(usize, String, String, Cell<bool>)> = vec![];
         for (n, line) in text.lines().enumerate() {

@@ -22,7 +22,7 @@ pub struct RunSettings {
 
 impl RunSettings {
     pub fn read(s: &Settings, model: &Model) -> Result<RunSettings, String> {
-        let terrain = TerrainSpec::parse(s.text("terrain").unwrap_or("course"))?;
+        let terrain = TerrainSpec::parse_in(s.text("terrain").unwrap_or("course"), &s.dir())?;
         let friction = s.number("friction", 0.8, 0.0)?;
         let seconds = s.number("seconds", 90.0, 0.0)?;
         let belt = s.numbers("belt", &[0.5, 0.5])?;
