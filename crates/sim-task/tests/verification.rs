@@ -7,7 +7,7 @@ use sim_core::math::v3;
 use sim_core::model::Model;
 use sim_core::sim::{SimConfig, Simulation};
 use sim_core::state::{Command, State};
-use sim_core::terrain::HeightGrid;
+use sim_core::terrain::TerrainMesh;
 use sim_core::crawler_generators;
 use common::survey::run_all;
 use common::terrain::{TerrainSpec, START_X};
@@ -25,7 +25,7 @@ fn flipper_angles(model: &Model, front_deg: f64, rear_deg: f64) -> Vec<f64> {
 #[test]
 fn weight_is_carried_at_rest() {
     let model = crawler();
-    let ground = HeightGrid::flat();
+    let ground = TerrainMesh::flat();
     let mut sim = Simulation::new(&model, SimConfig::default(), crawler_generators());
     let q = flipper_angles(&model, 40.0, 0.0);
     let mut state = State::at_rest(&model, v3(0.0, 0.0, 0.077), q.clone());
@@ -119,7 +119,7 @@ fn deterministic_across_threads() {
 #[test]
 fn pivot_turn_on_the_spot() {
     let model = crawler();
-    let ground = HeightGrid::flat();
+    let ground = TerrainMesh::flat();
     let mut sim = Simulation::new(&model, SimConfig::default(), crawler_generators());
     let q = flipper_angles(&model, 40.0, 40.0);
     let mut state = State::at_rest(&model, v3(0.0, 0.0, 0.077), q.clone());
@@ -173,7 +173,7 @@ fn box_slides_at_the_friction_angle() {
         plates: vec![],
         chassis_surface: Surface::default(),
     };
-    let ground = HeightGrid::flat();
+    let ground = TerrainMesh::flat();
     let slid = |deg: f64| {
         let t = deg.to_radians();
         let config = SimConfig { terrain_friction: 0.5, gravity: v3(-9.81 * t.sin(), 0.0, -9.81 * t.cos()), ..SimConfig::default() };
@@ -202,7 +202,7 @@ fn flipper_swing_keeps_centre_of_mass_and_momentum() {
     let cmd = Command { belt_speed: [0.0; 2], joint_target: flipper_angles(&model, 90.0, 0.0) };
     let mut worst: f64 = 0.0;
     for _ in 0..3000 {
-        sim.step(&mut state, &cmd, &HeightGrid::flat());
+        sim.step(&mut state, &cmd, &TerrainMesh::flat());
         let r = state.pose.rot.to_mat3();
         let body = r.mul(&model.mass_properties(&state.joint_q).inertia).mul(&r.transpose()).mul_v(state.ang_vel);
         let spin = model.joints.iter().enumerate().fold(body, |l, (j, jt)| l + state.pose.rot.rot(jt.axis) * (jt.inertia * state.joint_v[j]));

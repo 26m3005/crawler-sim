@@ -155,36 +155,28 @@ function partMeshes(p) {
   return [{ mesh: m.upload(), colour: c }];
 }
 
-/** A column from the ground up to a top whose corners are at z00 (x0, y0), z10, z11, z01. */
-function column(m, x0, y0, x1, y1, z00, z10, z11, z01) {
-  const v = [[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [x0, y0, z00], [x1, y0, z10], [x1, y1, z11], [x0, y1, z01]];
-  for (const f of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) m.quad(...f.map(i => v[i]));
-}
-
-/** The terrain: columns (their tops level, or sloping by `grades`), their rows continued
- * sideways, the ground, and the height past the far end. */
+/** The terrain: its tops (`tris`, three corners each) and the walls under their open edges
+ * (`walls`, four corners each), corners as x, y, z in one list. Tops at height 0 are drawn as
+ * ground, the rest as blocks; a floor far below shows where the triangles end. */
 function terrainMesh(t) {
   const blocks = new Mesh(), ground = new Mesh(), far = 60;
-  ground.box([-far, -far, -0.01], [far, far, 0]);
-  if (t) {
-    const half = t.ny * t.cell / 2, xEnd = t.origin_x + t.nx * t.cell, c = t.cell;
-    // Height of cell k's top at (dx, dy) from its centre.
-    const at = (k, dx, dy) => t.heights[k] + (t.grades ? t.grades[2 * k] * dx + t.grades[2 * k + 1] * dy : 0);
-    const show = (...z) => Math.max(...z) > 0.0005;
-    for (let i = 0; i < t.nx; i++) {
-      const x0 = t.origin_x + i * c, x1 = x0 + c;
-      for (let j = 0; j < t.ny; j++) {
-        const k = i * t.ny + j, y0 = -half + j * c, z = [at(k, -c / 2, -c / 2), at(k, c / 2, -c / 2), at(k, c / 2, c / 2), at(k, -c / 2, c / 2)];
-        if (show(...z)) column(blocks, x0, y0, x1, y0 + c, ...z);
-      }
-      // Past the sides: level across y at the height of the outer edge.
-      const r = i * t.ny, l = i * t.ny + t.ny - 1;
-      const right = [at(r, -c / 2, -c / 2), at(r, c / 2, -c / 2)], left = [at(l, -c / 2, c / 2), at(l, c / 2, c / 2)];
-      if (show(...right)) column(blocks, x0, -far, x1, -half, right[0], right[1], right[1], right[0]);
-      if (show(...left)) column(blocks, x0, half, x1, far, left[0], left[1], left[1], left[0]);
-    }
-    if (t.end > 0.0005) blocks.box([xEnd, -far, 0], [xEnd + far, far, t.end]);
+  if (!t) {
+    ground.box([-far, -far, -0.01], [far, far, 0]);
+    return { blocks: blocks.upload(), ground: ground.upload() };
   }
+  const at = (list, i) => [list[3 * i], list[3 * i + 1], list[3 * i + 2]];
+  let low = 0;
+  for (let i = 0; i < t.tris.length / 9; i++) {
+    const v = [0, 1, 2].map(k => at(t.tris, 3 * i + k));
+    (v.every(p => Math.abs(p[2]) < 0.0005) ? ground : blocks).tri(...v);
+    low = Math.min(low, ...v.map(p => p[2]));
+  }
+  // A wall faces out: its edge goes anticlockwise round the top it belongs to.
+  for (let i = 0; i < t.walls.length / 12; i++) {
+    const v = [0, 1, 2, 3].map(k => at(t.walls, 4 * i + k));
+    blocks.quad(v[1], v[0], v[3], v[2]);
+  }
+  ground.box([-far, -far, low - 0.51], [far, far, low - 0.5]);
   return { blocks: blocks.upload(), ground: ground.upload() };
 }
 

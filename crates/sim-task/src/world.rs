@@ -8,17 +8,17 @@ use sim_core::math::{v3, Quat, V3};
 use sim_core::model::{Model, Side};
 use sim_core::sim::{SimConfig, Simulation};
 use sim_core::state::{Command, State};
-use sim_core::terrain::HeightGrid;
+use sim_core::terrain::TerrainMesh;
 use sim_core::crawler_generators;
 
 /// One environment: a robot on its terrain.
 pub struct WorldEnv<'m> {
-    sim: Simulation<'m, HeightGrid>,
-    pub terrain: Arc<HeightGrid>,
+    sim: Simulation<'m, TerrainMesh>,
+    pub terrain: Arc<TerrainMesh>,
     pub friction: f64,
     pub state: State,
     /// States since recording started, and the terrain they ran on.
-    recording: Option<(Vec<State>, Arc<HeightGrid>)>,
+    recording: Option<(Vec<State>, Arc<TerrainMesh>)>,
 }
 
 impl<'m> WorldEnv<'m> {
@@ -26,7 +26,7 @@ impl<'m> WorldEnv<'m> {
         let friction = 1.0;
         WorldEnv {
             sim: sim_for(model, friction),
-            terrain: Arc::new(HeightGrid::flat()),
+            terrain: Arc::new(TerrainMesh::flat()),
             friction,
             state: State::at_rest(model, V3::ZERO, vec![0.0; model.joints.len()]),
             recording: None,
@@ -34,12 +34,12 @@ impl<'m> WorldEnv<'m> {
     }
 }
 
-fn sim_for(model: &Model, friction: f64) -> Simulation<'_, HeightGrid> {
+fn sim_for(model: &Model, friction: f64) -> Simulation<'_, TerrainMesh> {
     Simulation::new(model, SimConfig { terrain_friction: friction, ..SimConfig::default() }, crawler_generators())
 }
 
 /// A finished recording: its terrain and states.
-pub type Recording = (Arc<HeightGrid>, Vec<State>);
+pub type Recording = (Arc<TerrainMesh>, Vec<State>);
 
 /// Many environments of one robot.
 pub struct World<'m> {
@@ -81,13 +81,13 @@ impl<'m> World<'m> {
     }
 
     /// Gives the chosen environments this terrain and terrain friction. They share one copy.
-    pub fn set_terrain(&mut self, chosen: &[bool], grid: HeightGrid, friction: f64) -> Result<(), String> {
+    pub fn set_terrain(&mut self, chosen: &[bool], terrain: TerrainMesh, friction: f64) -> Result<(), String> {
         if !(friction >= 0.0 && friction.is_finite()) {
             return Err("friction must be 0 or more".into());
         }
-        let grid = Arc::new(grid);
+        let terrain = Arc::new(terrain);
         for (e, _) in self.envs.iter_mut().zip(chosen).filter(|(_, c)| **c) {
-            e.terrain = grid.clone();
+            e.terrain = terrain.clone();
             if e.friction != friction {
                 e.friction = friction;
                 e.sim = sim_for(self.model, friction);
@@ -95,7 +95,7 @@ impl<'m> World<'m> {
             // A recording that has not started moving takes the new terrain.
             if let Some((states, t)) = &mut e.recording {
                 if states.len() <= 1 {
-                    *t = grid.clone();
+                    *t = terrain.clone();
                 }
             }
         }

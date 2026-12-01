@@ -1,7 +1,7 @@
 //! The tracks as rigid lugs carried round each belt path, with the belt surface between them.
 //!
 //! Each lug is a convex solid (its cross-section from the robot file, across its width; two solids
-//! when its top slopes towards the inner edge) at the position the belt travel puts it. It meets the block columns by separating axes, so a block
+//! when its top slopes towards the inner edge) at the position the belt travel puts it. It meets the terrain's prisms by separating axes, so a step's
 //! edge can press on a lug's side wall: the catch that lifts the robot onto a step.
 
 use crate::collide::{solid_hits, Solid};
@@ -17,6 +17,7 @@ const BELT_SAMPLE: f64 = 0.04;
 pub struct MovingLugs {
     hits: Vec<(V3, V3, f64, bool)>,
     near: Vec<V3>,
+    tris: Vec<u32>,
 }
 
 impl MovingLugs {
@@ -74,7 +75,7 @@ impl<T: Terrain> ContactGenerator<T> for MovingLugs {
                             width_n: rot.rot(v3(0.0, 1.0, 0.0)),
                         };
                         self.hits.clear();
-                        solid_hits(&solid, terrain, f.skin, true, &mut self.hits);
+                        solid_hits(&solid, terrain, f.skin, true, &mut self.tris, &mut self.hits);
                         for &(point, normal, depth, _) in &self.hits {
                             if n_pieces > 1 && out[first..].iter().any(|c| (c.point - point).len() < 1e-9) {
                                 continue;
@@ -98,7 +99,7 @@ impl<T: Terrain> ContactGenerator<T> for MovingLugs {
                 }
             }
         }
-        // Block edges against the belt surface.
+        // Open edges against the belt surface.
         edges_near(terrain, f.pose.com, reach(f), &mut self.near);
         for e in &self.near {
             let l = f.pose.to_body(*e);

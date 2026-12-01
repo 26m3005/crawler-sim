@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use sim_core::model::Model;
-use sim_core::terrain::HeightGrid;
+use sim_core::terrain::TerrainMesh;
 use sim_task::settings::Settings;
 use sim_task::terrain::TerrainSpec;
 use sim_task::world::{rest_z, World};
@@ -45,7 +45,7 @@ impl RunSettings {
     /// The robot standing at its start on the terrain, as a recording of one frame.
     pub fn still(&self, model: &Model) -> Result<String, String> {
         let w = self.world(model)?;
-        let terrain: Arc<HeightGrid> = w.envs[0].terrain.clone();
+        let terrain: Arc<TerrainMesh> = w.envs[0].terrain.clone();
         Ok(w.recording_json(&(terrain, vec![w.envs[0].state.clone()])))
     }
 }
