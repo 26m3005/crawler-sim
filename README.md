@@ -72,6 +72,7 @@ record  = run.json
 | `side_slope deg=15` | 左半分だけの横の坂 |
 | `course` | 上の地形を全部並べたサンプルのコース(31 m) |
 | `mesh file=ramp.obj` | OBJ か STL の三角形メッシュ(`examples\ramp.txt`) |
+| `heightmap file=hills.png size=8 height=0.4` | PNG の高さマップ(`examples\hills.txt`) |
 
 ## 記録を見る
 
@@ -165,10 +166,11 @@ cargo test --release -p sim-task --test survey -- --ignored --nocapture     # �
 | `side_slope` | `deg`(15) | 左半分(y > 0)だけ左へ登る横の坂。長さ 3 m。手前と奥の縁は段差になる |
 | `course` | `seed`(0) | rails、step、curb、side_slope、holes、random、stairs、slope を 1 m おきに並べたコース。だんだん登る |
 | `mesh` | `file`、`scale`(1)、`up`(z) | OBJ(.obj)か STL(.stl、テキストでもバイナリでも)の三角形をそのまま使う。座標はファイルのまま(m)× `scale`。`up=y` なら、ファイルの y を上として読む |
+| `heightmap` | `file`、`size`(10)、`height`(1) | PNG の画像の明るさを高さにする(黒が 0、白が `height` m)。画像の横が x で、左端が x = -1 m、右端までが `size` m。画像の上が左(+y)で、縦の真ん中が y = 0。グレーか RGB(A)、8 か 16 ビット |
 
 - 地形は x = 1.2 m から始まり、幅は 3.5 m(y = 0 が中心)。手前は高さ 0、奥と横は端の高さのまま平らに続きます。三角形は手前 x = -3 m、奥と横は 3 m と 2 m 先までで、その先には何もありません(落ちます)。
-- 地形の終わりから 0.6 m 先を過ぎると、`run` は止まります。`mesh` は、三角形の奥の端の 0.5 m 手前です。
-- `mesh` では、ロボットは x = 0、y = 0 の高さ 0 に置かれるので、そこを高さ 0 の平らな地面にしてください。ファイルの場所は設定ファイルの場所から数え、空白は入れられません。
+- 地形の終わりから 0.6 m 先を過ぎると、`run` は止まります。`mesh` と `heightmap` は、三角形の奥の端の 0.5 m 手前です。
+- `mesh` と `heightmap` では、ロボットは x = 0、y = 0 の高さ 0 に置かれるので、そこを高さ 0 の平らな地面にしてください。ファイルの場所は設定ファイルの場所から数え、空白は入れられません。
 - 張り出し(上にも下にも地面がある所)は表せません。同じ (x, y) では、いちばん高い三角形が上面です。
 
 </details>
