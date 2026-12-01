@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sim_core::math::{v3, V3};
 use sim_core::terrain::TerrainMesh;
 
-use crate::meshfile;
+use crate::{meshfile, png};
 
 /// Where the terrain starts along x [m]; the robot starts at x = 0.
 pub const START_X: f64 = 1.2;
@@ -24,7 +24,7 @@ const PAST_END: f64 = 3.0;
 const PAST_SIDE: f64 = 2.0;
 
 /// A kind of terrain. Each named one is laid out as columns on a square grid ([`Columns`]),
-/// then made into triangles; `File` is read from a mesh.
+/// then made into triangles; `File` is read from a mesh or a height map.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerrainSpec {
     /// Blocks of random height up to `hmax`, 4 m long.
@@ -47,7 +47,7 @@ pub enum TerrainSpec {
     Flat,
     /// Every terrain above in one course (`course`).
     Course { seed: u64 },
-    /// Triangles from a file (`mesh`), read when the description is.
+    /// Triangles from a file (`mesh`, `heightmap`), read when the description is.
     File(Arc<FromFile>),
 }
 
@@ -58,9 +58,12 @@ pub struct FromFile {
     pub tris: Vec<[V3; 3]>,
 }
 
+/// Where a height map starts along x [m]: a metre behind the robot's start.
+const HEIGHTMAP_X: f64 = -1.0;
+
 impl TerrainSpec {
-    /// Reads a description such as `step h=0.15` or `course seed=2`. A file (`mesh`) is
-    /// looked for from the working folder.
+    /// Reads a description such as `step h=0.15` or `course seed=2`. A file (`mesh`,
+    /// `heightmap`) is looked for from the working folder.
     pub fn parse(text: &str) -> Result<TerrainSpec, String> {
         TerrainSpec::parse_in(text, Path::new(""))
     }
@@ -69,7 +72,7 @@ impl TerrainSpec {
     pub fn parse_in(text: &str, dir: &Path) -> Result<TerrainSpec, String> {
         let mut words = text.split_whitespace();
         let name = words.next().ok_or("the terrain needs a name")?;
-        if name == "mesh" {
+        if name == "mesh" || name == "heightmap" {
             return from_file(name, text, words.collect(), dir);
         }
         let mut keys: Vec<(&str, f64)> = vec![];
@@ -90,7 +93,7 @@ impl TerrainSpec {
             "slope" | "side_slope" => &["deg"],
             "flat" => &[],
             "course" => &["seed"],
-            _ => return Err(format!("unknown terrain `{name}` (random, stairs, step, curb, rails, holes, slope, side_slope, flat, course, mesh)")),
+            _ => return Err(format!("unknown terrain `{name}` (random, stairs, step, curb, rails, holes, slope, side_slope, flat, course, mesh, heightmap)")),
         };
         if let Some((k, _)) = keys.iter().find(|(k, _)| !allowed.contains(k)) {
             return Err(format!("terrain `{name}` has no `{k}` (it has: {})", allowed.join(", ")));
@@ -367,14 +370,14 @@ impl Columns {
     }
 }
 
-/// A terrain from a file: `mesh file=... scale=1 up=z` (OBJ or STL). `text` is the whole
-/// description, `words` the keys after the name.
+/// A terrain from a file: `mesh file=... scale=1 up=z` (OBJ or STL) or `heightmap file=...
+/// size=10 height=1` (PNG). `text` is the whole description, `words` the keys after the name.
 fn from_file(name: &str, text: &str, words: Vec<&str>, dir: &Path) -> Result<TerrainSpec, String> {
     let mut keys: Vec<(&str, &str)> = vec![];
     for w in words {
         keys.push(w.split_once('=').ok_or_else(|| format!("`{w}` is not key=value"))?);
     }
-    let allowed: &[&str] = &["file", "scale", "up"];
+    let allowed: &[&str] = if name == "mesh" { &["file", "scale", "up"] } else { &["file", "size", "height"] };
     if let Some((k, _)) = keys.iter().find(|(k, _)| !allowed.contains(k)) {
         return Err(format!("terrain `{name}` has no `{k}` (it has: {})", allowed.join(", ")));
     }
@@ -387,27 +390,53 @@ fn from_file(name: &str, text: &str, words: Vec<&str>, dir: &Path) -> Result<Ter
     let path = dir.join(file);
     let at = |e: String| format!("{}: {e}", path.display());
     let bytes = std::fs::read(&path).map_err(|e| at(e.to_string()))?;
-    let scale = num("scale", 1.0)?;
-    let up_y = match get("up").unwrap_or("z") {
-        "z" => false,
-        "y" => true,
-        u => return Err(format!("up `{u}`: z or y")),
-    };
-    let lower = file.to_ascii_lowercase();
-    let raw = if lower.ends_with(".obj") {
-        meshfile::read_obj(&String::from_utf8_lossy(&bytes))
-    } else if lower.ends_with(".stl") {
-        meshfile::read_stl(&bytes)
+    let tris: Vec<[V3; 3]> = if name == "mesh" {
+        let scale = num("scale", 1.0)?;
+        let up_y = match get("up").unwrap_or("z") {
+            "z" => false,
+            "y" => true,
+            u => return Err(format!("up `{u}`: z or y")),
+        };
+        let lower = file.to_ascii_lowercase();
+        let raw = if lower.ends_with(".obj") {
+            meshfile::read_obj(&String::from_utf8_lossy(&bytes))
+        } else if lower.ends_with(".stl") {
+            meshfile::read_stl(&bytes)
+        } else {
+            return Err(format!("{file}: a mesh is .obj or .stl"));
+        }
+        .map_err(at)?;
+        // With y up in the file, its z comes towards the viewer: turned so z is up, keeping the hand.
+        raw.into_iter().map(|t| t.map(|p| if up_y { v3(p.x, -p.z, p.y) } else { p } * scale)).collect()
     } else {
-        return Err(format!("{file}: a mesh is .obj or .stl"));
-    }
-    .map_err(at)?;
-    // With y up in the file, its z comes towards the viewer: turned so z is up, keeping the hand.
-    let tris: Vec<[V3; 3]> = raw.into_iter().map(|t| t.map(|p| if up_y { v3(p.x, -p.z, p.y) } else { p } * scale)).collect();
+        let img = png::decode(&bytes).map_err(at)?;
+        if img.width < 2 || img.height < 2 {
+            return Err(at("a height map needs 2 x 2 pixels or more".into()));
+        }
+        heightmap(&img, num("size", 10.0)?, num("height", 1.0)?)
+    };
     if tris.is_empty() {
         return Err(at("no triangles".into()));
     }
     Ok(TerrainSpec::File(Arc::new(FromFile { text: text.split_whitespace().collect::<Vec<_>>().join(" "), tris })))
+}
+
+/// A height map's triangles. Pixel (c, r) is at x = `HEIGHTMAP_X` + c d and y = ((h - 1) / 2 - r) d,
+/// with d = `size` / (w - 1): the image's left edge is behind the robot, its top to the left
+/// (+y), and its middle row on y = 0. Its level times `height` is z.
+fn heightmap(img: &png::Image, size: f64, height: f64) -> Vec<[V3; 3]> {
+    let d = size / (img.width - 1) as f64;
+    let p = |c: usize, r: usize| v3(HEIGHTMAP_X + c as f64 * d, ((img.height - 1) as f64 / 2.0 - r as f64) * d, img.levels[r * img.width + c] * height);
+    let mut t = vec![];
+    for r in 0..img.height - 1 {
+        for c in 0..img.width - 1 {
+            // Anticlockwise seen from above: row r + 1 is the lower y.
+            let (a, b, cc, dd) = (p(c, r + 1), p(c + 1, r + 1), p(c + 1, r), p(c, r));
+            t.push([a, b, cc]);
+            t.push([a, cc, dd]);
+        }
+    }
+    t
 }
 /// A small fast generator; the same as the prototypes, so seeds give the same terrains.
 struct XorShift(u64);
@@ -536,15 +565,16 @@ mod tests {
     #[test]
     fn reads_terrains_from_files() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        let spec = TerrainSpec::parse_in("mesh file=ramp.obj", &dir).unwrap();
-        // The goal half a metre before the far end (x = 6).
-        assert!((spec.goal_x() - 5.5).abs() < 1e-9);
-        let ramp = spec.build();
+        let hills = TerrainSpec::parse_in("heightmap file=hills.png size=8 height=0.4", &dir).unwrap();
+        // Level at the start, and the goal half a metre before the far end (x = -1 + 8).
+        assert_eq!(hills.build().height(0.0, 0.0), 0.0);
+        assert!((hills.goal_x() - 6.5).abs() < 1e-9);
+        let ramp = TerrainSpec::parse_in("mesh file=ramp.obj", &dir).unwrap().build();
         assert!((ramp.height(2.5, 0.0) - 0.15).abs() < 1e-12);
         assert_eq!(ramp.height(5.0, 1.0), 0.3);
         // The same file with y up: its y is height, so nothing in it faces up any more.
         assert!(TerrainSpec::parse_in("mesh file=ramp.obj up=y", &dir).unwrap().build().tris().is_empty());
-        for bad in ["mesh", "mesh file=nothing.obj", "mesh file=ramp.obj up=x", "mesh file=ramp.obj size=2", "mesh file=ramp.txt"] {
+        for bad in ["mesh", "mesh file=nothing.obj", "mesh file=ramp.obj up=x", "mesh file=ramp.obj size=2", "heightmap file=hills.png size=0", "mesh file=hills.png"] {
             assert!(TerrainSpec::parse_in(bad, &dir).is_err(), "{bad:?} should be an error");
         }
     }
