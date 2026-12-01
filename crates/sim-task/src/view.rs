@@ -18,7 +18,7 @@ use sim_core::math::{v3, Mat3, V3};
 use sim_core::model::Model;
 use sim_core::path::BeltPath;
 use sim_core::state::State;
-use sim_core::terrain::HeightGrid;
+use sim_core::terrain::TerrainMesh;
 
 /// The look: a white robot with light grey belts and nearly white lugs.
 pub const WHITE: &str = "#f1f2f4";
@@ -35,18 +35,15 @@ fn pose(p: V3, r: &Mat3) -> String {
     format!("[{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}]", p.x, p.y, p.z, m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2])
 }
 
-/// The terrain as the scene carries it: heights at the cells' centres and, when any top
-/// slopes, `grades` (dz/dx, dz/dy of each cell, in the order of the heights).
-pub fn terrain(grid: &HeightGrid) -> String {
-    let (ox, cell, nx, ny, end) = grid.layout();
-    let h: Vec<String> = grid.heights().iter().map(|h| format!("{h:.4}")).collect();
-    let grades = if grid.grades().is_empty() {
-        String::new()
-    } else {
-        let g: Vec<String> = grid.grades().iter().map(|(gx, gy)| format!("{gx:.6},{gy:.6}")).collect();
-        format!(",\"grades\":[{}]", g.join(","))
-    };
-    format!("{{\"origin_x\":{ox},\"cell\":{cell},\"nx\":{nx},\"ny\":{ny},\"end\":{end},\"heights\":[{}]{grades}}}", h.join(","))
+/// The terrain as the scene carries it: `tris`, the tops (three corners each, anticlockwise
+/// seen from above), and `walls`, the walls under the open edges (four corners each: the edge,
+/// then the bottom back along it). Corners are x, y, z, one after another in one list.
+pub fn terrain(mesh: &TerrainMesh) -> String {
+    let num = |p: &V3| format!("{:.4},{:.4},{:.4}", p.x, p.y, p.z);
+    let tris: Vec<String> = mesh.tris().iter().flat_map(|t| t.v.iter().map(num).collect::<Vec<_>>()).collect();
+    let floor = mesh.tris().iter().map(|t| t.zmin).fold(0.0, f64::min) - 0.5;
+    let walls: Vec<String> = mesh.walls(floor).iter().flat_map(|w| w.iter().map(num).collect::<Vec<_>>()).collect();
+    format!("{{\"tris\":[{}],\"walls\":[{}]}}", tris.join(","), walls.join(","))
 }
 
 /// A scene from bodies, parts and optional terrain; the camera follows body 0.
@@ -70,7 +67,7 @@ fn lug_count(m: &Model) -> usize {
     m.tracks.iter().map(|t| t.lugs.map_or(0, |l| l.count)).sum()
 }
 
-pub fn crawler_scene(m: &Model, grid: &HeightGrid) -> String {
+pub fn crawler_scene(m: &Model, terrain: &TerrainMesh) -> String {
     let mut parts = vec![];
     for b in &m.boxes {
         let body = b.joint.map_or(0, |j| j + 1);
@@ -110,7 +107,7 @@ pub fn crawler_scene(m: &Model, grid: &HeightGrid) -> String {
             }
         }
     }
-    scene(1 + m.joints.len() + lug_count(m), &parts, Some(terrain(grid)))
+    scene(1 + m.joints.len() + lug_count(m), &parts, Some(self::terrain(terrain)))
 }
 
 /// Poses of the chassis, the flippers and every lug, as JSON.
@@ -147,7 +144,7 @@ mod tests {
     #[test]
     fn crawler_bodies_match_the_scene() {
         let m = sim_urdf::load_str(include_str!("../../../robots/simple_crawler/simple_crawler.urdf")).unwrap();
-        let grid = HeightGrid::flat();
+        let grid = TerrainMesh::flat();
         let scene = crawler_scene(&m, &grid);
         let n = 1 + 4 + 2 * 16 + 4 * 10;
         assert!(scene.starts_with(&format!("{{\"bodies\":{n},")), "{}", &scene[..40]);

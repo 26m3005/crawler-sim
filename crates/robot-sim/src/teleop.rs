@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::model::Model;
 use sim_core::state::State;
-use sim_core::terrain::HeightGrid;
+use sim_core::terrain::TerrainMesh;
 use sim_task::view;
 
 use crate::run::RunSettings;
@@ -23,7 +23,7 @@ struct Shared {
     /// Every frame so far, as the viewer reads them.
     frames: Vec<String>,
     last: State,
-    terrain: Arc<HeightGrid>,
+    terrain: Arc<TerrainMesh>,
     running: bool,
     error: Option<String>,
 }

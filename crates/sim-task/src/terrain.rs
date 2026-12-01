@@ -4,14 +4,21 @@
 //! A description in text is a name and `key=value` pairs, such as `stairs rise=0.08 steps=4`
 //! (`TerrainSpec::parse`); a key left out takes its default.
 
-use sim_core::terrain::{HeightGrid, Terrain};
+use sim_core::math::{v3, V3};
+use sim_core::terrain::TerrainMesh;
 
 /// Where the terrain starts along x [m]; the robot starts at x = 0.
 pub const START_X: f64 = 1.2;
 /// Width of the terrain across y [m].
 pub const WIDTH: f64 = 3.5;
 
-/// A kind of terrain. All are block columns on a square grid.
+/// How far the triangles reach round the columns: behind the robot's start, past the far end,
+/// and past each side [m]. Beyond them there is nothing.
+const BEHIND: f64 = 3.0;
+const PAST_END: f64 = 3.0;
+const PAST_SIDE: f64 = 2.0;
+
+/// A kind of terrain. Each is laid out as columns on a square grid ([`Columns`]), then made into triangles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TerrainSpec {
     /// Blocks of random height up to `hmax`, 4 m long.
@@ -117,8 +124,8 @@ impl TerrainSpec {
     pub fn goal_x(&self) -> f64 {
         let length = match *self {
             TerrainSpec::Course { .. } => {
-                let (_, cell, nx, _, _) = self.build().layout();
-                nx as f64 * cell
+                let g = self.columns();
+                g.nx as f64 * g.cell
             }
             _ => self.cell_and_length().1,
         };
@@ -137,7 +144,13 @@ impl TerrainSpec {
         }
     }
 
-    pub fn build(&self) -> HeightGrid {
+    /// The terrain as triangles.
+    pub fn build(&self) -> TerrainMesh {
+        self.columns().to_mesh()
+    }
+
+    /// The terrain as columns on a square grid.
+    pub fn columns(&self) -> Columns {
         if let TerrainSpec::Course { seed } = *self {
             return course(0.05, 1.0, seed);
         }
@@ -179,7 +192,7 @@ impl TerrainSpec {
             TerrainSpec::Slope { deg } => length * deg.to_radians().tan(),
             _ => 0.0,
         };
-        HeightGrid::new(START_X, cell, nx, ny, h, end).with_grades(grades)
+        Columns::new(START_X, cell, nx, ny, h, grades, end)
     }
 }
 
@@ -187,7 +200,7 @@ impl TerrainSpec {
 /// and a slope, in that order, with `gap` m of flat ground after each. Each part starts at the
 /// height the one before it ended, so the course climbs. The parts are drawn on one grid of
 /// `cell`, which must divide every part's cell.
-pub fn course(cell: f64, gap: f64, seed: u64) -> HeightGrid {
+pub fn course(cell: f64, gap: f64, seed: u64) -> Columns {
     let parts = [
         TerrainSpec::Rails { h: 0.05, every: 5 },
         TerrainSpec::Step { h: 0.1 },
@@ -204,8 +217,8 @@ pub fn course(cell: f64, gap: f64, seed: u64) -> HeightGrid {
     let gap_rows = (gap / cell).round() as usize;
     let (mut h, mut grades, mut base) = (vec![], vec![], 0.0);
     for part in parts {
-        let g = part.build();
-        let (_, pc, pnx, pny, end) = g.layout();
+        let g = part.columns();
+        let (pc, pnx, pny, end) = (g.cell, g.nx, g.ny, g.end);
         let k = (pc / cell).round() as usize;
         assert!((k as f64 * cell - pc).abs() < 1e-9 && pny * k == ny, "cell {cell} does not divide the part's cell {pc}");
         // Each small cell takes the part's plane at its own centre.
@@ -221,7 +234,105 @@ pub fn course(cell: f64, gap: f64, seed: u64) -> HeightGrid {
         h.extend(std::iter::repeat(base).take(gap_rows * ny));
         grades.extend(std::iter::repeat((0.0, 0.0)).take(gap_rows * ny));
     }
-    HeightGrid::new(START_X, cell, h.len() / ny, ny, h, base).with_grades(grades)
+    Columns::new(START_X, cell, h.len() / ny, ny, h, grades, base)
+}
+
+/// Columns on a square grid: how every named terrain is laid out before it becomes triangles.
+///
+/// Cell (i, j) is i along x from `origin_x` and j along y from the right edge; its top is the
+/// plane through `heights[i * ny + j]` at the cell's centre, sloping by `grades[i * ny + j]` =
+/// (dz/dx, dz/dy). Before the grid the ground is level at 0; past its far end it is level at
+/// `end`. Past the sides the outermost row goes on: along x as it is, across y level at the
+/// height of its outer edge, so the terrain has no cliff at its sides.
+#[derive(Clone, Debug)]
+pub struct Columns {
+    pub origin_x: f64,
+    pub cell: f64,
+    pub nx: usize,
+    pub ny: usize,
+    pub heights: Vec<f64>,
+    pub grades: Vec<(f64, f64)>,
+    pub end: f64,
+}
+
+impl Columns {
+    pub fn new(origin_x: f64, cell: f64, nx: usize, ny: usize, heights: Vec<f64>, grades: Vec<(f64, f64)>, end: f64) -> Columns {
+        assert!(heights.len() == nx * ny && grades.len() == nx * ny, "heights and grades must be nx * ny");
+        Columns { origin_x, cell, nx, ny, heights, grades, end }
+    }
+
+    /// The top of any cell, inside the grid or not: (height at its centre, grade).
+    fn plane(&self, i: i32, j: i32) -> (f64, (f64, f64)) {
+        if i < 0 {
+            return (0.0, (0.0, 0.0));
+        }
+        if i >= self.nx as i32 {
+            return (self.end, (0.0, 0.0));
+        }
+        let jc = j.clamp(0, self.ny as i32 - 1);
+        let k = i as usize * self.ny + jc as usize;
+        let (h, (gx, gy)) = (self.heights[k], self.grades[k]);
+        if jc == j || gy == 0.0 {
+            return (h, (gx, gy));
+        }
+        // Past a side: level across y at the height of the outermost row's outer edge.
+        (h + gy * self.cell / 2.0 * if j > jc { 1.0 } else { -1.0 }, (gx, 0.0))
+    }
+
+    pub fn grade(&self, i: i32, j: i32) -> (f64, f64) {
+        self.plane(i, j).1
+    }
+
+    /// The cell containing (x, y).
+    pub fn cell_of(&self, x: f64, y: f64) -> (i32, i32) {
+        (((x - self.origin_x) / self.cell).floor() as i32, ((y + self.ny as f64 * self.cell / 2.0) / self.cell).floor() as i32)
+    }
+
+    /// Height of the plane of cell (i, j)'s top at (x, y).
+    pub fn height_in(&self, i: i32, j: i32, x: f64, y: f64) -> f64 {
+        let (h, (gx, gy)) = self.plane(i, j);
+        let (cx, cy) = (self.origin_x + (i as f64 + 0.5) * self.cell, (j as f64 + 0.5) * self.cell - self.ny as f64 * self.cell / 2.0);
+        h + gx * (x - cx) + gy * (y - cy)
+    }
+
+    /// Whether cells (i, j) and (i, k) of one row have their tops on one plane.
+    fn same_plane(&self, i: i32, j: i32, k: i32) -> bool {
+        let y = (k as f64 + 0.5) * self.cell - self.ny as f64 * self.cell / 2.0;
+        let x = self.origin_x + (i as f64 + 0.5) * self.cell;
+        self.grade(i, j) == self.grade(i, k) && (self.height_in(i, j, x, y) - self.height_in(i, k, x, y)).abs() < 1e-12
+    }
+
+    /// The columns' tops as triangles: each row's runs of cells on one plane as one rectangle,
+    /// the rows continued past the sides, and level ground before and after.
+    pub fn to_mesh(&self) -> TerrainMesh {
+        let (c, half) = (self.cell, self.ny as f64 * self.cell / 2.0);
+        let (x_end, w) = (self.origin_x + self.nx as f64 * c, half + PAST_SIDE);
+        let mut t: Vec<[V3; 3]> = vec![];
+        // A rectangle on the plane of cell (i, j), anticlockwise seen from above.
+        let mut rect = |i: i32, j: i32, x0: f64, x1: f64, y0: f64, y1: f64| {
+            let p = |x: f64, y: f64| v3(x, y, self.height_in(i, j, x, y));
+            let (a, b, cc, d) = (p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1));
+            t.push([a, b, cc]);
+            t.push([a, cc, d]);
+        };
+        rect(-1, 0, -BEHIND, self.origin_x, -w, w);
+        rect(self.nx as i32, 0, x_end, x_end + PAST_END, -w, w);
+        for i in 0..self.nx as i32 {
+            let (x0, x1) = (self.origin_x + i as f64 * c, self.origin_x + (i + 1) as f64 * c);
+            let mut j = 0;
+            while j < self.ny as i32 {
+                let mut k = j + 1;
+                while k < self.ny as i32 && self.same_plane(i, j, k) {
+                    k += 1;
+                }
+                rect(i, j, x0, x1, j as f64 * c - half, k as f64 * c - half);
+                j = k;
+            }
+            rect(i, -1, x0, x1, -w, -half);
+            rect(i, self.ny as i32, x0, x1, half, w);
+        }
+        TerrainMesh::new(t)
+    }
 }
 
 /// A small fast generator; the same as the prototypes, so seeds give the same terrains.
@@ -248,22 +359,23 @@ impl XorShift {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::terrain::Terrain;
 
     #[test]
     fn same_seed_same_terrain() {
-        let a = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 3 }.build();
-        let b = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 3 }.build();
-        let c = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 4 }.build();
-        assert_eq!(a.heights(), b.heights());
-        assert_ne!(a.heights(), c.heights());
-        assert!(a.heights().iter().all(|h| (0.0..0.2).contains(h)));
+        let a = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 3 }.columns();
+        let b = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 3 }.columns();
+        let c = TerrainSpec::Random { cell: 0.25, hmax: 0.2, seed: 4 }.columns();
+        assert_eq!(a.heights, b.heights);
+        assert_ne!(a.heights, c.heights);
+        assert!(a.heights.iter().all(|h| (0.0..0.2).contains(h)));
     }
 
     #[test]
     fn matches_the_earlier_version() {
         // The first heights of random 0.25 m, up to 0.10 m, seed 1, as the earlier version made them.
-        let g = TerrainSpec::Random { cell: 0.25, hmax: 0.10, seed: 1 }.build();
-        let cm: Vec<i64> = g.heights().iter().take(10).map(|h| (h * 100.0).round() as i64).collect();
+        let g = TerrainSpec::Random { cell: 0.25, hmax: 0.10, seed: 1 }.columns();
+        let cm: Vec<i64> = g.heights.iter().take(10).map(|h| (h * 100.0).round() as i64).collect();
         assert_eq!(cm, vec![9, 6, 0, 2, 3, 1, 7, 8, 2, 6]);
     }
 
@@ -279,43 +391,71 @@ mod tests {
     #[test]
     fn the_course_climbs_part_after_part() {
         let g = course(0.05, 1.0, 0);
-        let (_, cell, nx, ny, end) = g.layout();
-        assert_eq!(ny, 70);
+        assert_eq!(g.ny, 70);
         // Parts 4 + 2 + 2 + 3 + 4 + 4 + 1 + 3 m, each with 1 m of flat ground after it.
-        assert!((nx as f64 * cell - 31.0).abs() < 1e-9, "length {}", nx as f64 * cell);
+        assert!((g.nx as f64 * g.cell - 31.0).abs() < 1e-9, "length {}", g.nx as f64 * g.cell);
         let expected = 0.1 + 0.1 + 4.0 * 0.08 + 3.0 * 15f64.to_radians().tan();
-        assert!((end - expected).abs() < 1e-12);
+        assert!((g.end - expected).abs() < 1e-12);
         assert!((TerrainSpec::Course { seed: 0 }.goal_x() - (START_X + 31.6)).abs() < 1e-9);
+    }
+
+    /// The open edges of a terrain, leaving out the outer border of its triangles.
+    fn inner_edges(spec: TerrainSpec) -> Vec<V3> {
+        let length = spec.goal_x() - 0.6 - START_X;
+        let (x0, x1, w) = (-BEHIND + 1e-6, START_X + length + PAST_END - 1e-6, WIDTH / 2.0 + PAST_SIDE - 1e-6);
+        spec.build().edges().iter().filter(|e| e.x > x0 && e.x < x1 && e.y.abs() < w).copied().collect()
+    }
+
+    #[test]
+    fn a_step_has_one_open_edge_across() {
+        let spec = TerrainSpec::Step { h: 0.1 };
+        let g = spec.build();
+        assert_eq!(g.height(START_X - 0.01, 0.3), 0.0);
+        assert_eq!(g.height(START_X + 0.01, 0.3), 0.1);
+        // The step's face, across the whole width and past the sides.
+        let e = inner_edges(spec);
+        assert!(!e.is_empty() && e.iter().all(|e| (e.x - START_X).abs() < 1e-12 && e.z == 0.1));
     }
 
     #[test]
     fn a_slope_is_smooth_from_level_ground_to_level_ground() {
-        let g = TerrainSpec::Slope { deg: 15.0 }.build();
+        let spec = TerrainSpec::Slope { deg: 15.0 };
         let t = 15f64.to_radians().tan();
-        assert!(g.edges().is_empty(), "{} edge points on a smooth slope", g.edges().len());
+        let e = inner_edges(spec);
+        assert!(e.is_empty(), "{} edge points on a smooth slope", e.len());
+        let g = spec.build();
         for x in [START_X + 0.01, START_X + 1.37, START_X + 2.99] {
-            let (i, j) = g.cell_of(x, 0.3);
-            assert!((g.height_in(i, j, x, 0.3) - (x - START_X) * t).abs() < 1e-12, "height at x {x}");
+            assert!((g.height(x, 0.3) - (x - START_X) * t).abs() < 1e-12, "height at x {x}");
         }
     }
 
     #[test]
     fn a_side_slope_rises_to_the_left() {
-        let g = TerrainSpec::SideSlope { deg: 15.0 }.build();
-        let t = 15f64.to_radians().tan();
-        let (i, j) = g.cell_of(START_X + 1.0, 0.6);
-        assert!((g.height_in(i, j, START_X + 1.0, 0.6) - 0.6 * t).abs() < 1e-12);
-        let (i, j) = g.cell_of(START_X + 1.0, -0.6);
-        assert_eq!(g.height_in(i, j, START_X + 1.0, -0.6), 0.0);
+        let spec = TerrainSpec::SideSlope { deg: 15.0 };
+        let (g, t) = (spec.build(), 15f64.to_radians().tan());
+        assert!((g.height(START_X + 1.0, 0.6) - 0.6 * t).abs() < 1e-12);
+        assert_eq!(g.height(START_X + 1.0, -0.6), 0.0);
+        // Past the left side it stays level at the height of its edge.
+        assert!((g.height(START_X + 1.0, WIDTH / 2.0 + 1.0) - WIDTH / 2.0 * t).abs() < 1e-12);
         // Its only edges are where the left half starts and ends above the level ground.
-        assert!(g.edges().iter().all(|e| e.y > 0.0 && ((e.x - START_X).abs() < 1e-12 || (e.x - START_X - 3.0).abs() < 1e-12)));
+        let e = inner_edges(spec);
+        assert!(!e.is_empty() && e.iter().all(|e| e.y > 0.0 && ((e.x - START_X).abs() < 1e-12 || (e.x - START_X - 3.0).abs() < 1e-12)));
     }
 
     #[test]
     fn the_course_keeps_the_slopes_smooth() {
-        let g = course(0.05, 1.0, 0);
         // No edges inside the slope (it starts 27 m in, after the stairs' 1 m of level ground).
         let from = START_X + 4.0 + 1.0 + 2.0 + 1.0 + 2.0 + 1.0 + 3.0 + 1.0 + 4.0 + 1.0 + 4.0 + 1.0 + 1.0 + 1.0;
-        assert!(g.edges().iter().all(|e| e.x < from + 0.01 || e.x > from + 2.99), "edges inside the slope");
+        let e = inner_edges(TerrainSpec::Course { seed: 0 });
+        assert!(e.iter().all(|e| e.x < from + 0.01 || e.x > from + 2.99), "edges inside the slope");
+    }
+
+    #[test]
+    fn rows_on_one_plane_become_one_rectangle() {
+        // A step: each row is one plane across, so two triangles a row, two more for each side,
+        // and two each for the ground before and after.
+        let g = TerrainSpec::Step { h: 0.1 };
+        let c = g.columns();
+        assert_eq!(g.build().tris().len(), c.nx * 6 + 4);
     }
 }

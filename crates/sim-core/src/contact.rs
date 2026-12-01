@@ -68,7 +68,7 @@ pub(crate) fn reach(f: &Frame<'_>) -> f64 {
     r + 0.02
 }
 
-/// Block-column edge samples within `radius` of `centre`.
+/// Open-edge samples within `radius` of `centre`.
 pub(crate) fn edges_near(terrain: &impl Terrain, centre: V3, radius: f64, out: &mut Vec<V3>) {
     out.clear();
     let all = terrain.edges();

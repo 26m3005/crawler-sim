@@ -13,6 +13,7 @@ const SAMPLE: f64 = 0.02;
 #[derive(Default)]
 pub struct ChassisBoxes {
     hits: Vec<(V3, V3, f64, bool)>,
+    near: Vec<u32>,
 }
 
 impl ChassisBoxes {
@@ -34,20 +35,20 @@ impl<T: Terrain> ContactGenerator<T> for ChassisBoxes {
             let ax = axis(v3(1.0, 0.0, 0.0));
             let solid = Solid { verts, side_n: [ax, -ax], tip_n: axis(v3(0.0, 0.0, -1.0)), width_n: axis(v3(0.0, 1.0, 0.0)) };
             self.hits.clear();
-            solid_hits(&solid, terrain, f.skin, false, &mut self.hits);
+            solid_hits(&solid, terrain, f.skin, false, &mut self.near, &mut self.hits);
             for &(point, normal, depth, _) in &self.hits {
                 out.push(Contact { point, normal, depth, track: None, joint: b.joint, belt_dir: V3::ZERO, caught: false });
             }
         }
-        // Plates: points round the outline in the terrain, and block edges inside the outline.
-        // Only plates whose bounding box reaches down to a block under it are looked at.
+        // Plates: points round the outline in the terrain, and open edges inside the outline.
+        // Only plates whose bounding box reaches down to the terrain under it are looked at.
         let outline = |k: usize, inset: f64| {
             let p = f.paths[k].belt;
             BeltPath { r: p.r - inset, ..p }
         };
         for p in &m.plates {
             let (path, joint) = (outline(p.track, p.inset), m.tracks[p.track].joint);
-            let Some((lo, hi)) = near_terrain(f, terrain, &path, p.y0, p.y1) else { continue };
+            let Some((lo, hi)) = near_terrain(f, terrain, &path, p.y0, p.y1, &mut self.near) else { continue };
             let per = path.len();
             let n = (per / SAMPLE).round() as usize;
             for i in 0..n {
@@ -59,7 +60,7 @@ impl<T: Terrain> ContactGenerator<T> for ChassisBoxes {
                     }
                 }
             }
-            // Block edges inside the box (they are sorted by x), then inside the outline.
+            // Open edges inside the box (they are sorted by x), then inside the outline.
             let all = terrain.edges();
             let (from, to) = (all.partition_point(|e| e.x < lo.x), all.partition_point(|e| e.x <= hi.x));
             for e in &all[from..to] {
@@ -79,9 +80,9 @@ impl<T: Terrain> ContactGenerator<T> for ChassisBoxes {
     }
 }
 
-/// The plate's bounding box in the world, if it reaches down to the top of a block under it;
-/// `None` when the plate is above every block there and cannot touch.
-fn near_terrain<T: Terrain>(f: &Frame<'_>, terrain: &T, path: &BeltPath, y0: f64, y1: f64) -> Option<(V3, V3)> {
+/// The plate's bounding box in the world, if it reaches down to the highest triangle under it;
+/// `None` when the plate is above the terrain there and cannot touch.
+fn near_terrain<T: Terrain>(f: &Frame<'_>, terrain: &T, path: &BeltPath, y0: f64, y1: f64, near: &mut Vec<u32>) -> Option<(V3, V3)> {
     let (mut lo, mut hi) = (v3(f64::MAX, f64::MAX, f64::MAX), v3(f64::MIN, f64::MIN, f64::MIN));
     for (cx, cz) in [path.a, path.b] {
         for (dx, dz) in [(-path.r, -path.r), (-path.r, path.r), (path.r, -path.r), (path.r, path.r)] {
@@ -92,12 +93,7 @@ fn near_terrain<T: Terrain>(f: &Frame<'_>, terrain: &T, path: &BeltPath, y0: f64
             }
         }
     }
-    let ((i0, j0), (i1, j1)) = (terrain.cell_of(lo.x, lo.y), terrain.cell_of(hi.x, hi.y));
-    let mut top = f64::MIN;
-    for i in i0..=i1 {
-        for j in j0..=j1 {
-            top = top.max(terrain.top_max(i, j));
-        }
-    }
+    terrain.tris_in((lo.x, lo.y), (hi.x, hi.y), near);
+    let top = near.iter().map(|&k| terrain.tri(k).zmax).fold(f64::MIN, f64::max);
     (lo.z <= top + f.skin).then_some((lo, hi))
 }
